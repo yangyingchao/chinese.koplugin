@@ -4,6 +4,38 @@ KOReader 中文选词插件。长按中文文本时，自动将选中范围从�
 
 参考实现：[bubblegumisnice/chinese.koplugin](https://github.com/bubblegumisnice/chinese.koplugin)
 
+## 安装
+
+### 方式一：下载 Release 包（推荐）
+
+1. 前往 [Releases 页面](https://github.com/yangyingchao/chinese.koplugin/releases)
+2. 下载最新的 `chinese.koplugin.zip`
+3. 解压到 KOReader 的 `plugins/` 目录：
+
+   ```sh
+   unzip chinese.koplugin.zip -d /path/to/koreader/plugins/
+   ```
+
+   解压后会生成 `plugins/chinese.koplugin/` 目录。
+   关于各平台 KOReader 的安装路径，请参考 [KOReader 官方文档](https://github.com/koreader/koreader/wiki)。
+
+### 方式二：从源码安装
+
+```sh
+git clone https://github.com/yangyingchao/chinese.koplugin.git
+cp -r chinese.koplugin /path/to/koreader/plugins/
+```
+
+仅需 `main.lua`、`_meta.lua`、`words.lua` 三个文件即可运行。`README.md` 为说明文档，可选保留。
+
+### 验证安装
+
+重启 KOReader，在 设置 -> 文档 -> 语言支持插件 中应看到"中文"选项。
+
+### StarDict 词典（可选）
+
+Release zip 不包含 StarDict 词典文件。如需使用 StarDict 词典增强选词精度，请自行安装词典文件（`.ifo` + `.idx`），然后在 KOReader 设置 -> 文档 -> 语言支持插件 -> 中文 -> Select dictionary 中选择。
+
 ## 工作原理
 
 采用**双向最大匹配**算法：
