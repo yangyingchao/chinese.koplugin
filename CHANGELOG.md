@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.0
+
+- 首个正式 release 版本
+- GitHub Action CI + Release 工作流（语法检查、结构验证、自动打包、draft release）
+- README 添加安装说明（zip 安装 + 源码安装）
+- AGENTS.md 翻译为中文
+
 ## v0.0.2
 
 - 修复 release artifact 下载路径
