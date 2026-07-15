@@ -397,7 +397,9 @@ function Chinese:onWordSelection(args)
             if not self:lex_has_prefix(candidate) then break end
 
             if self.word_set[candidate] and candidate:find(text, 1, true) then
-                if not best_word or #candidate > #best_word.text then
+                if not best_word
+                    or #candidate > #best_word.text
+                    or (#candidate == #best_word.text and start > best_word.pos0) then
                     best_word = { pos0 = start, pos1 = current, text = candidate }
                 end
             end
