@@ -1,87 +1,89 @@
 # Chinese Word Selection Plugin for KOReader
 
-KOReader 中文选词插件。长按中文文本时，自动将选中范围从单个汉字扩展为完整的词语。
+> [中文文档](README_zh.md)
 
-参考实现：[bubblegumisnice/chinese.koplugin](https://github.com/bubblegumisnice/chinese.koplugin)
+A KOReader plugin for Chinese word selection. When long-pressing Chinese text, automatically expands the selection from a single character to the full word.
 
-## 安装
+Reference implementation: [bubblegumisnice/chinese.koplugin](https://github.com/bubblegumisnice/chinese.koplugin)
 
-### 方式一：下载 Release 包（推荐）
+## Installation
 
-1. 前往 [Releases 页面](https://github.com/yangyingchao/chinese.koplugin/releases)
-2. 下载最新的 `chinese.koplugin.zip`
-3. 解压到 KOReader 的 `plugins/` 目录：
+### Option 1: Download Release Package (Recommended)
+
+1. Go to the [Releases page](https://github.com/yangyingchao/chinese.koplugin/releases)
+2. Download the latest `chinese.koplugin.zip`
+3. Extract it into KOReader's `plugins/` directory:
 
    ```sh
    unzip chinese.koplugin.zip -d /path/to/koreader/plugins/
    ```
 
-   解压后会生成 `plugins/chinese.koplugin/` 目录。
-   关于各平台 KOReader 的安装路径，请参考 [KOReader 官方文档](https://github.com/koreader/koreader/wiki)。
+   This creates a `plugins/chinese.koplugin/` directory.
+   For KOReader installation paths on each platform, see the [KOReader official documentation](https://github.com/koreader/koreader/wiki).
 
-### 方式二：从源码安装
+### Option 2: Install from Source
 
 ```sh
 git clone https://github.com/yangyingchao/chinese.koplugin.git
 cp -r chinese.koplugin /path/to/koreader/plugins/
 ```
 
-仅需 `main.lua`、`_meta.lua`、`words.lua` 三个文件即可运行。`README.md` 为说明文档，可选保留。
+Only `main.lua`, `_meta.lua`, and `words.lua` are required to run. `README.md` is documentation and optional.
 
-### 验证安装
+### Verify Installation
 
-重启 KOReader，在 设置 -> 文档 -> 语言支持插件 中应看到"中文"选项。
+Restart KOReader. In Settings -> Document -> Language support plugins, you should see a "Chinese" option.
 
-### StarDict 词典（可选）
+### StarDict Dictionary (Optional)
 
-Release zip 不包含 StarDict 词典文件。如需使用 StarDict 词典增强选词精度，请自行安装词典文件（`.ifo` + `.idx`），然后在 KOReader 设置 -> 文档 -> 语言支持插件 -> 中文 -> Select dictionary 中选择。
+The release zip does not include StarDict dictionary files. To enhance word selection accuracy with a StarDict dictionary, install the dictionary files (`.ifo` + `.idx`) yourself, then select them in KOReader under Settings -> Document -> Language support plugins -> Chinese -> Select dictionary.
 
-## 工作原理
+## How It Works
 
-采用**双向最大匹配**算法：
+Uses a **bidirectional maximum matching** algorithm:
 
-1. 从触摸位置向后扫描（默认最多 4 个字符），枚举候选起点
-2. 从每个候选起点向前扫描（默认最多 20 个字符），用词典前缀剪枝加速
-3. 返回匹配到的最长词语
+1. Scans backward from the touch position (default up to 4 characters) to enumerate candidate start positions
+2. From each candidate start, scans forward (default up to 20 characters) with dictionary prefix pruning for acceleration
+3. Returns the longest matched word
 
-内置词典约 3 万词，源自 [CC-CEDICT](https://cc-cedict.org)（CC BY-SA 3.0）。
+The built-in dictionary contains about 30,000 words, derived from [CC-CEDICT](https://cc-cedict.org) (CC BY-SA 3.0).
 
-## 使用方法
+## Usage
 
-无需配置，安装即用。在 KOReader 中长按中文文本即可体验词语级选中。
+No configuration needed - install and use. Long-press Chinese text in KOReader to experience word-level selection.
 
-### 可选设置
+### Optional Settings
 
-在 KOReader 设置 → 文档 → 语言支持插件 → 中文 中可调整：
+Under KOReader Settings -> Document -> Language support plugins -> Chinese, you can adjust:
 
-- **Forward scan length**（默认 20）：向前扫描的最大字符数
-- **Backward scan length**（默认 4）：向后扫描的最大字符数
+- **Forward scan length** (default 20): maximum characters to scan forward
+- **Backward scan length** (default 4): maximum characters to scan backward
 
-增大前向值可匹配更长词语，增大后向值可应对更复杂的上下文。
+Increasing the forward value matches longer words; increasing the backward value handles more complex contexts.
 
-### 使用 StarDict 词典
+### Using StarDict Dictionary
 
-在 KOReader 设置 -> 文档 -> 语言支持插件 -> 中文 -> Select dictionary 中，可从 `data/dict/` 目录选择 StarDict 词典的 `.ifo`/`.idx` 对。选择后立即生效，重启后记住上次选择。未选择时使用内置词库。也可通过 "Browse..." 浏览选择任意位置的 `.ifo` 文件。
+Under KOReader Settings -> Document -> Language support plugins -> Chinese -> Select dictionary, you can choose a StarDict dictionary's `.ifo`/`.idx` pair from the `data/dict/` directory. Takes effect immediately; remembered after restart. If none selected, the built-in dictionary is used. You can also browse for an `.ifo` file anywhere via "Browse...".
 
-## 平台限制
+## Platform Limitations
 
-此插件仅在 Kindle 平台的 KOReader 上测试过。其他平台（如 Windows）的 Lua 路径分隔符处理未经验证，可能存在兼容性问题。
+This plugin has only been tested on KOReader for Kindle. Lua path separator handling on other platforms (e.g., Windows) is unverified and may have compatibility issues.
 
-## 构建词表
+## Building the Word List
 
-从 CC-CEDICT 重新生成：
+Regenerate from CC-CEDICT:
 
 ```sh
 lua build-chinese-words.lua < cedict_ts.u8 > words.lua
 ```
 
-从 jieba 词典（按频率取前 3 万词）生成：
+Generate from jieba dictionary (top 30,000 words by frequency):
 
 ```sh
 lua build-chinese-words-jieba.lua < dict.txt > words.lua
 ```
 
-## 许可
+## License
 
-- 代码：AGPLv3（与 KOReader 一致）
-- 内置词典：CC-CEDICT，CC BY-SA 3.0
+- Code: AGPLv3 (same as KOReader)
+- Built-in dictionary: CC-CEDICT, CC BY-SA 3.0

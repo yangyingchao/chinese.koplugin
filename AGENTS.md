@@ -44,3 +44,4 @@ lua build-chinese-words-jieba.lua < dict.txt > words.lua
 - `.idx` 文件为二进制格式；StarDict 使用大端序整数。
 - 本仓库独立于 koreader（非子模块）。远程仓库：`github.com:yangyingchao/chinese.koplugin.git`。
 - Release 由 GitHub Action 自动构建：push `v[0-9]*` 格式的 tag 触发，产出 `chinese.koplugin.zip`（含 `chinese.koplugin/` 目录），发布为 draft release。
+- `README.md`（英文）与 `README_zh.md`（中文）必须同步修改：新增、变更或删除内容时，两个文件需保持一致。
