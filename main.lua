@@ -22,9 +22,16 @@ local Chinese = WidgetContainer:extend{
 
 local DEFAULT_MAX_FORWARD = 20
 local DEFAULT_MAX_BACKWARD = 4
+-- 2^26: packs (lo, hi) up to 67M entries into one exact 53-bit IEEE 754 integer.
+local PREFIX_SHIFT = 67108864
 
 -- Punctuation and special characters that terminate word expansion.
 local CHINESE_PUNCTUATION = "，。、；：？！…-·～¨\226\128\152\226\128\153\226\128\156\226\128\157〃「」『』【】《》〈〉〔〕〖〗〘〙（）［］｛｝．· \n\r\t,.;:!?-()[]{}'\""
+
+local PUNCT_SET = {}
+for c in CHINESE_PUNCTUATION:gmatch(util.UTF8_CHAR_PATTERN) do
+    PUNCT_SET[c] = true
+end
 
 --- Checks whether a string could be a Chinese word (all CJK, no punctuation).
 local function isPossibleChineseWord(str)
@@ -32,43 +39,119 @@ local function isPossibleChineseWord(str)
         return false
     end
     for c in str:gmatch(util.UTF8_CHAR_PATTERN) do
-        if not util.isCJKChar(c) or CHINESE_PUNCTUATION:find(c, 1, true) ~= nil then
+        if not util.isCJKChar(c) or PUNCT_SET[c] then
             return false
         end
     end
     return true
 end
 
---- Binary search: find first index where arr[i] >= key.
-local function lower_bound(arr, key)
-    local lo, hi = 1, #arr + 1
-    while lo < hi do
-        local mid = math.floor((lo + hi) / 2)
+--- Fast check for a single fetched text chunk (usually 1 UTF-8 character).
+local function isPossibleChineseChar(c)
+    if c == nil or c == "" then
+        return false
+    end
+    local len = #c
+    if len < 3 then
+        return false
+    end
+    local b1 = c:byte(1)
+    if (len == 3 and b1 >= 224 and b1 < 240) or (len == 4 and b1 >= 240) then
+        return util.isCJKChar(c) and not PUNCT_SET[c]
+    end
+    return isPossibleChineseWord(c)
+end
+
+--- Extract the first UTF-8 character from a string without pattern matching.
+local function first_utf8_char(s)
+    local b = s:byte(1)
+    if not b then return nil end
+    if b < 192 then
+        return s:sub(1, 1)
+    elseif b < 224 then
+        return s:sub(1, 2)
+    elseif b < 240 then
+        return s:sub(1, 3)
+    else
+        return s:sub(1, 4)
+    end
+end
+
+--- Binary search: find first index in [lo, hi] where arr[i] >= key.
+local function lower_bound_range(arr, key, lo, hi)
+    local l, r = lo, hi + 1
+    while l < r do
+        local mid = math.floor((l + r) / 2)
         if arr[mid] < key then
-            lo = mid + 1
+            l = mid + 1
         else
-            hi = mid
+            r = mid
         end
     end
-    return lo
+    return l
+end
+
+--- Fast check for whether `text` contains at least one CJK character.
+local function has_cjk_char(text)
+    local len = #text
+    if len <= 4 then
+        local b1 = text:byte(1)
+        if not b1 or b1 < 128 then return false end
+        if (len == 3 and b1 >= 224 and b1 < 240) or (len == 4 and b1 >= 240) then
+            return util.isCJKChar(text)
+        end
+    end
+    return util.hasCJKChar(text)
+end
+
+--- Build packed first-character index { char -> lo * PREFIX_SHIFT + hi } for a sorted array.
+local function build_prefix_bounds(sorted)
+    local bounds = {}
+    local n = #sorted
+    if n == 0 then return bounds end
+
+    local byte = string.byte
+    local s1 = sorted[1]
+    local cur_fc = first_utf8_char(s1)
+    local cur_len = cur_fc and #cur_fc or 0
+    local cb1, cb2, cb3, cb4 = byte(s1, 1, cur_len)
+    local start_i = 1
+
+    for i = 2, n do
+        local s = sorted[i]
+        local same = false
+        if cur_len == 3 then
+            local b1, b2, b3 = byte(s, 1, 3)
+            same = (b1 == cb1 and b2 == cb2 and b3 == cb3)
+        elseif cur_len == 1 then
+            same = (byte(s, 1) == cb1)
+        elseif cur_len == 2 then
+            local b1, b2 = byte(s, 1, 2)
+            same = (b1 == cb1 and b2 == cb2)
+        elseif cur_len == 4 then
+            local b1, b2, b3, b4 = byte(s, 1, 4)
+            same = (b1 == cb1 and b2 == cb2 and b3 == cb3 and b4 == cb4)
+        end
+
+        if not same then
+            if cur_fc then
+                bounds[cur_fc] = start_i * PREFIX_SHIFT + (i - 1)
+            end
+            cur_fc = first_utf8_char(s)
+            cur_len = cur_fc and #cur_fc or 0
+            if cur_len > 0 then
+                cb1, cb2, cb3, cb4 = byte(s, 1, cur_len)
+            end
+            start_i = i
+        end
+    end
+    if cur_fc then
+        bounds[cur_fc] = start_i * PREFIX_SHIFT + n
+    end
+    return bounds
 end
 
 -- ===== StarDict .idx parsing (adapted from chinese.koplugin by liamsaliba) =====
-
-local function read_u32(fh)
-    local b1, b2, b3, b4 = fh:read(1), fh:read(1), fh:read(1), fh:read(1)
-    if not b4 then return nil end
-    return string.byte(b1) * 16777216 + string.byte(b2) * 65536 + string.byte(b3) * 256 + string.byte(b4)
-end
-
-local function read_u64(fh)
-    local s = fh:read(8)
-    if not s or #s ~= 8 then return nil end
-    local t = { string.byte(s, 1, 8) }
-    local hi = t[1] * 16777216 + t[2] * 65536 + t[3] * 256 + t[4]
-    local lo = t[5] * 16777216 + t[6] * 65536 + t[7] * 256 + t[8]
-    return hi * 4294967296.0 + lo
-end
 
 local function parse_ifo(ifo_path)
     local fh = io.open(ifo_path, "rb")
@@ -90,32 +173,38 @@ end
 local function load_headwords_from_idx(idx_path, offset_bits)
     local fh = io.open(idx_path, "rb")
     if not fh then return nil, "cannot open .idx" end
-    local words = {}
-    while true do
-        local buf = {}
-        while true do
-            local ch = fh:read(1)
-            if not ch then
-                fh:close()
-                table.sort(words)
-                return words
-            end
-            if ch == "\0" then break end
-            buf[#buf + 1] = ch
-        end
-        local word = table.concat(buf)
-        if offset_bits == 64 then
-            if read_u64(fh) == nil then break end
-        else
-            if read_u32(fh) == nil then break end
-        end
-        if read_u32(fh) == nil then break end
-        if #word > 0 then
-            words[#words + 1] = word
-        end
-    end
+    local data = fh:read("*a")
     fh:close()
-    table.sort(words)
+    if not data then return nil, "cannot read .idx" end
+
+    local words = {}
+    local n = #data
+    local trailer = (offset_bits == 64) and 12 or 8
+    local pos = 1
+    local find = string.find
+    local sub = string.sub
+    local prev_word = nil
+    local is_sorted = true
+
+    while pos <= n do
+        local nul = find(data, "\0", pos, true)
+        if not nul or nul + trailer > n then
+            break
+        end
+        if nul > pos then
+            local word = sub(data, pos, nul - 1)
+            words[#words + 1] = word
+            if is_sorted and prev_word and word < prev_word then
+                is_sorted = false
+            end
+            prev_word = word
+        end
+        pos = nul + trailer + 1
+    end
+
+    if not is_sorted then
+        table.sort(words)
+    end
     return words
 end
 
@@ -128,8 +217,8 @@ end
 -- ===== Module-level cache (survives plugin reinit within same KOReader run) =====
 
 local cache = {
-    builtin = { sorted = nil, set = nil, ready = false },
-    stardict = { sorted = nil, set = nil, ready = false, path = nil },
+    builtin = { sorted = nil, set = nil, prefix_bounds = nil, ready = false },
+    stardict = { sorted = nil, set = nil, prefix_bounds = nil, ready = false, path = nil },
 }
 
 -- ===== Plugin lifecycle =====
@@ -158,16 +247,21 @@ function Chinese:_load_builtin()
     if cache.builtin.ready then
         self.word_sorted = cache.builtin.sorted
         self.word_set = cache.builtin.set
+        self.prefix_bounds = cache.builtin.prefix_bounds
         self.lex_ready = true
+        self.lexicon_source = "builtin"
         return
     end
     local data = require("words")
+    local bounds = build_prefix_bounds(data.sorted)
     self.word_sorted = data.sorted
     self.word_set = data.set
+    self.prefix_bounds = bounds
     self.lex_ready = true
     self.lexicon_source = "builtin"
     cache.builtin.sorted = data.sorted
     cache.builtin.set = data.set
+    cache.builtin.prefix_bounds = bounds
     cache.builtin.ready = true
     logger.dbg("chinese.koplugin: built-in lexicon loaded:", #self.word_sorted, "words")
 end
@@ -178,6 +272,7 @@ function Chinese:_load_stardict(base)
     if cache.stardict.ready and cache.stardict.path == base then
         self.word_sorted = cache.stardict.sorted
         self.word_set = cache.stardict.set
+        self.prefix_bounds = cache.stardict.prefix_bounds
         self.lex_ready = true
         self.lexicon_source = "stardict"
         self.stardict_bookname = cache.stardict.bookname
@@ -197,14 +292,17 @@ function Chinese:_load_stardict(base)
         return false
     end
 
+    local bounds = build_prefix_bounds(words)
     self.word_sorted = words
     self.word_set = build_set(words)
+    self.prefix_bounds = bounds
     self.lex_ready = true
     self.lexicon_source = "stardict"
     self.stardict_bookname = (info.bookname and info.bookname ~= "") and info.bookname or "未知"
 
     cache.stardict.sorted = words
     cache.stardict.set = self.word_set
+    cache.stardict.prefix_bounds = bounds
     cache.stardict.ready = true
     cache.stardict.path = base
     cache.stardict.bookname = self.stardict_bookname
@@ -265,7 +363,7 @@ end
 --- Switch to built-in words.lua lexicon.
 function Chinese:_use_builtin(touchmenu_instance)
     G_reader_settings:delSetting("language_chinese_dict_path")
-    cache.stardict = { sorted = nil, set = nil, ready = false, path = nil, bookname = nil }
+    cache.stardict = { sorted = nil, set = nil, prefix_bounds = nil, ready = false, path = nil, bookname = nil }
     self:_load_builtin()
     if touchmenu_instance then touchmenu_instance:updateItems() end
 end
@@ -341,11 +439,24 @@ end
 
 --- Check if any word in the dictionary starts with the given prefix.
 function Chinese:lex_has_prefix(prefix)
-    if not self.lex_ready or not self.word_sorted then return false end
-    local i = lower_bound(self.word_sorted, prefix)
-    if i <= #self.word_sorted then
+    if not self.lex_ready or not self.word_sorted or not prefix or prefix == "" then
+        return false
+    end
+    local fc = first_utf8_char(prefix)
+    local bounds = self.prefix_bounds and self.prefix_bounds[fc]
+    if not bounds then
+        return false
+    end
+    local plen = #prefix
+    if plen == #fc then
+        return true
+    end
+    local lo = math.floor(bounds / PREFIX_SHIFT)
+    local hi = bounds - lo * PREFIX_SHIFT
+    local i = lower_bound_range(self.word_sorted, prefix, lo, hi)
+    if i <= hi then
         local w = self.word_sorted[i]
-        return (#w >= #prefix) and (w:sub(1, #prefix) == prefix)
+        return (#w >= plen) and (w:sub(1, plen) == prefix)
     end
     return false
 end
@@ -359,12 +470,98 @@ function Chinese:supportsLanguage(language_code)
         or language_code == "zho"
 end
 
+--- Extract a window of UTF-8 characters around a text-node XPointer without triggering Crengine selection updates.
+-- Returns chars_table, node_prefix, base_offset, node_start_rel, node_end_rel on verified match, or nil.
+local function extract_node_window(doc, pos0, text, max_backward, max_forward)
+    local node_prefix, offset_str = pos0:match("^(.*/text%(%)[^%.]*%.)(%d+)$")
+    if not node_prefix then
+        return nil
+    end
+    local base_offset = tonumber(offset_str)
+    if not base_offset then
+        return nil
+    end
+    local node_text = doc:getTextFromXPointer(pos0)
+    if not node_text or node_text == "" then
+        return nil
+    end
+
+    local slice_start = base_offset - max_backward
+    if slice_start < 0 then
+        slice_start = 0
+    end
+    local slice_end = base_offset + max_forward
+
+    local chars = {}
+    local p = 1
+    local nbytes = #node_text
+    local char_idx = 0
+    local byte = string.byte
+    local sub = string.sub
+
+    while p <= nbytes and char_idx < slice_end do
+        local b = byte(node_text, p)
+        local clen = b < 192 and 1 or (b < 224 and 2 or (b < 240 and 3 or 4))
+        if char_idx >= slice_start then
+            chars[char_idx - base_offset] = sub(node_text, p, p + clen - 1)
+        end
+        p = p + clen
+        char_idx = char_idx + 1
+    end
+
+    local ch0 = chars[0]
+    if not ch0 or text:sub(1, #ch0) ~= ch0 then
+        return nil
+    end
+
+    return chars, node_prefix, base_offset, slice_start - base_offset, char_idx - base_offset
+end
+
+--- Fetch and validate the visible character immediately following pos[prev_idx].
+local function fetch_forward_step(pos, chars, prev_idx, get_next_char_pos, get_text_in_range)
+    local prev_p = pos[prev_idx]
+    for _ = 1, 4 do
+        local next_p = get_next_char_pos(prev_p)
+        if not next_p then
+            return nil
+        end
+        local ch = get_text_in_range(prev_p, next_p)
+        if not ch then
+            return nil
+        end
+        if ch ~= "" then
+            if not isPossibleChineseChar(ch) then
+                return nil
+            end
+            pos[prev_idx + 1] = next_p
+            chars[prev_idx] = ch
+            return ch
+        end
+        -- Crengine's nextVisibleChar moves from (nodeA, lenA) to (nodeB, 0) with empty text in between.
+        prev_p = next_p
+    end
+    return nil
+end
+
+--- Ensure character up to `end_idx` is cached and valid, using the in-node slice when available.
+local function advance_forward(pos, chars, end_idx, node_prefix, base_offset, node_end_rel, get_next_char_pos, get_text_in_range)
+    if node_prefix and end_idx <= node_end_rel then
+        local ch = chars[end_idx - 1]
+        return ch ~= nil and ch ~= "" and isPossibleChineseChar(ch)
+    end
+    local prev_idx = end_idx - 1
+    if not pos[prev_idx] and node_prefix then
+        pos[prev_idx] = node_prefix .. (base_offset + prev_idx)
+    end
+    return fetch_forward_step(pos, chars, prev_idx, get_next_char_pos, get_text_in_range) ~= nil
+end
+
 --- Called from @{languagesupport.improveWordSelection} for Chinese text.
 function Chinese:onWordSelection(args)
     local callbacks = args.callbacks
     local text = args.text
 
-    if text == "" or not util.hasCJKChar(text) then
+    if text == "" or not has_cjk_char(text) then
         return
     end
 
@@ -372,44 +569,144 @@ function Chinese:onWordSelection(args)
         return
     end
 
-    -- Build list of candidate start positions by scanning backward.
-    local start_positions = { args.pos0 }
-    local prev = args.pos0
-    for i = 1, self.max_backward do
-        prev = callbacks.get_prev_char_pos(prev)
-        if not prev then break end
-        table.insert(start_positions, 1, prev)
+    local word_sorted = self.word_sorted
+    local prefix_bounds = self.prefix_bounds
+    if not word_sorted or not prefix_bounds or #word_sorted == 0 then
+        return
     end
 
-    -- For each start position, scan forward with prefix pruning.
-    local best_word
-    for _, start in ipairs(start_positions) do
-        local current = start
-        for j = 1, self.max_forward do
-            current = callbacks.get_next_char_pos(current)
-            if not current then break end
+    local max_backward = self.max_backward
+    local max_forward = self.max_forward
+    local get_prev_char_pos = callbacks.get_prev_char_pos
+    local get_next_char_pos = callbacks.get_next_char_pos
+    local get_text_in_range = callbacks.get_text_in_range
+    local floor = math.floor
 
-            local candidate = callbacks.get_text_in_range(start, current)
-            if not candidate then break end
-            if not isPossibleChineseWord(candidate) then break end
+    -- Fast path: read the current DOM text node directly via getTextFromXPointer,
+    -- avoiding per-char getTextFromXPointers calls (which trigger selectRange/clearImageCache in Crengine).
+    local doc = self.ui and self.ui.document
+    local pos = { [0] = args.pos0 }
+    local chars, node_prefix, base_offset, node_start_rel, node_end_rel
+    if doc and doc.getTextFromXPointer then
+        chars, node_prefix, base_offset, node_start_rel, node_end_rel =
+            extract_node_window(doc, args.pos0, text, max_backward, max_forward)
+    end
+    if not chars then
+        chars = {}
+    end
 
-            -- Prefix gate: if no words start with this, stop expanding
-            if not self:lex_has_prefix(candidate) then break end
+    -- Scan backward, stopping at non-word boundaries; only invoke callbacks outside node_start_rel.
+    local min_idx = 0
+    for i = 1, max_backward do
+        local idx = -i
+        if node_prefix and idx >= node_start_rel then
+            local ch = chars[idx]
+            if not ch or ch == "" or not isPossibleChineseChar(ch) then
+                break
+            end
+            min_idx = idx
+        else
+            local next_idx = idx + 1
+            local cur = pos[next_idx]
+            if not cur and node_prefix then
+                cur = node_prefix .. (base_offset + next_idx)
+                pos[next_idx] = cur
+            end
+            local prev = get_prev_char_pos(cur)
+            if not prev then break end
+            local ch = get_text_in_range(prev, cur)
+            if not ch or ch == "" or not isPossibleChineseChar(ch) then
+                break
+            end
+            pos[idx] = prev
+            chars[idx] = ch
+            min_idx = idx
+        end
+    end
 
-            if self.word_set[candidate] and candidate:find(text, 1, true) then
-                if not best_word
-                    or #candidate > #best_word.text
-                    or (#candidate == #best_word.text and start > best_word.pos0) then
-                    best_word = { pos0 = start, pos1 = current, text = candidate }
+    local max_fetched_end = 0
+    local forward_eof = nil
+    local best_len = #text
+    local best_idx0, best_idx1
+
+    -- Search from start_idx = 0 backward so equal-length ties prefer starts closer to args.pos0.
+    for start_idx = 0, min_idx, -1 do
+        local max_end = start_idx + max_forward
+        if forward_eof and forward_eof < max_end then
+            max_end = forward_eof
+        end
+
+        if max_end >= 1 and (max_end - start_idx) * 4 > best_len then
+            local start_ok = true
+            if start_idx == 0 and max_fetched_end == 0 then
+                if advance_forward(pos, chars, 1, node_prefix, base_offset, node_end_rel, get_next_char_pos, get_text_in_range) then
+                    max_fetched_end = 1
+                else
+                    forward_eof = 0
+                    start_ok = false
+                end
+            end
+
+            if start_ok then
+                local ch1 = chars[start_idx]
+                local bounds = prefix_bounds[ch1]
+                if bounds then
+                    local lo = floor(bounds / PREFIX_SHIFT)
+                    local hi = bounds - lo * PREFIX_SHIFT
+                    local candidate = ch1
+                    local clen = #candidate
+                    local exact_text = (chars[0] == text)
+
+                    if start_idx + 1 >= 1 and clen > best_len
+                       and word_sorted[lo] == candidate
+                       and (exact_text or candidate:find(text, 1, true)) then
+                        best_len = clen
+                        best_idx0 = start_idx
+                        best_idx1 = start_idx + 1
+                    end
+
+                    for end_idx = start_idx + 2, max_end do
+                        if end_idx > max_fetched_end then
+                            if (forward_eof and end_idx > forward_eof)
+                               or not advance_forward(pos, chars, end_idx, node_prefix, base_offset, node_end_rel, get_next_char_pos, get_text_in_range) then
+                                forward_eof = end_idx - 1
+                                break
+                            end
+                            max_fetched_end = end_idx
+                        end
+
+                        local ch = chars[end_idx - 1]
+                        candidate = candidate .. ch
+                        clen = clen + #ch
+
+                        local idx = lower_bound_range(word_sorted, candidate, lo, hi)
+                        if idx > hi then break end
+                        local w = word_sorted[idx]
+                        local wlen = #w
+                        if wlen < clen or w:sub(1, clen) ~= candidate then
+                            break
+                        end
+                        -- All extensions of `candidate` are >= `candidate`, so `idx` is the new lower bound.
+                        lo = idx
+
+                        if wlen == clen and end_idx >= 1 and clen > best_len
+                           and (exact_text or candidate:find(text, 1, true)) then
+                            best_len = clen
+                            best_idx0 = start_idx
+                            best_idx1 = end_idx
+                        end
+                    end
                 end
             end
         end
     end
 
-    logger.dbg("chinese.koplugin: best match for", text, "is", best_word and best_word.text or "nil")
+    logger.dbg("chinese.koplugin: best match length for", text, "is", best_idx0 and best_len or 0)
 
-    if best_word and #best_word.text > #text then
-        return { best_word.pos0, best_word.pos1 }
+    if best_idx0 and best_idx1 then
+        local p0 = pos[best_idx0] or (node_prefix .. (base_offset + best_idx0))
+        local p1 = pos[best_idx1] or (node_prefix .. (base_offset + best_idx1))
+        return { p0, p1 }
     end
 end
 
