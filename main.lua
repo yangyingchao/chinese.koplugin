@@ -94,12 +94,14 @@ end
 --- Fast check for whether `text` contains at least one CJK character.
 local function has_cjk_char(text)
     local len = #text
-    if len <= 4 then
-        local b1 = text:byte(1)
-        if not b1 or b1 < 128 then return false end
-        if (len == 3 and b1 >= 224 and b1 < 240) or (len == 4 and b1 >= 240) then
-            return util.isCJKChar(text)
-        end
+    if len < 3 then
+        return false
+    end
+    local b1 = text:byte(1)
+    if len == 3 then
+        return b1 >= 224 and b1 < 240 and util.isCJKChar(text)
+    elseif len == 4 and b1 >= 240 then
+        return util.isCJKChar(text)
     end
     return util.hasCJKChar(text)
 end
@@ -208,17 +210,11 @@ local function load_headwords_from_idx(idx_path, offset_bits)
     return words
 end
 
-local function build_set(arr)
-    local set = {}
-    for i = 1, #arr do set[arr[i]] = true end
-    return set
-end
-
 -- ===== Module-level cache (survives plugin reinit within same KOReader run) =====
 
 local cache = {
-    builtin = { sorted = nil, set = nil, prefix_bounds = nil, ready = false },
-    stardict = { sorted = nil, set = nil, prefix_bounds = nil, ready = false, path = nil },
+    builtin = { sorted = nil, prefix_bounds = nil, ready = false },
+    stardict = { sorted = nil, prefix_bounds = nil, ready = false, path = nil },
 }
 
 -- ===== Plugin lifecycle =====
@@ -246,7 +242,6 @@ end
 function Chinese:_load_builtin()
     if cache.builtin.ready then
         self.word_sorted = cache.builtin.sorted
-        self.word_set = cache.builtin.set
         self.prefix_bounds = cache.builtin.prefix_bounds
         self.lex_ready = true
         self.lexicon_source = "builtin"
@@ -255,12 +250,10 @@ function Chinese:_load_builtin()
     local data = require("words")
     local bounds = build_prefix_bounds(data.sorted)
     self.word_sorted = data.sorted
-    self.word_set = data.set
     self.prefix_bounds = bounds
     self.lex_ready = true
     self.lexicon_source = "builtin"
     cache.builtin.sorted = data.sorted
-    cache.builtin.set = data.set
     cache.builtin.prefix_bounds = bounds
     cache.builtin.ready = true
     logger.dbg("chinese.koplugin: built-in lexicon loaded:", #self.word_sorted, "words")
@@ -271,7 +264,6 @@ end
 function Chinese:_load_stardict(base)
     if cache.stardict.ready and cache.stardict.path == base then
         self.word_sorted = cache.stardict.sorted
-        self.word_set = cache.stardict.set
         self.prefix_bounds = cache.stardict.prefix_bounds
         self.lex_ready = true
         self.lexicon_source = "stardict"
@@ -294,14 +286,12 @@ function Chinese:_load_stardict(base)
 
     local bounds = build_prefix_bounds(words)
     self.word_sorted = words
-    self.word_set = build_set(words)
     self.prefix_bounds = bounds
     self.lex_ready = true
     self.lexicon_source = "stardict"
     self.stardict_bookname = (info.bookname and info.bookname ~= "") and info.bookname or "未知"
 
     cache.stardict.sorted = words
-    cache.stardict.set = self.word_set
     cache.stardict.prefix_bounds = bounds
     cache.stardict.ready = true
     cache.stardict.path = base
@@ -363,7 +353,7 @@ end
 --- Switch to built-in words.lua lexicon.
 function Chinese:_use_builtin(touchmenu_instance)
     G_reader_settings:delSetting("language_chinese_dict_path")
-    cache.stardict = { sorted = nil, set = nil, prefix_bounds = nil, ready = false, path = nil, bookname = nil }
+    cache.stardict = { sorted = nil, prefix_bounds = nil, ready = false, path = nil, bookname = nil }
     self:_load_builtin()
     if touchmenu_instance then touchmenu_instance:updateItems() end
 end
@@ -517,15 +507,15 @@ local function extract_node_window(doc, pos0, text, max_backward, max_forward)
     return chars, node_prefix, base_offset, slice_start - base_offset, char_idx - base_offset
 end
 
---- Fetch and validate the visible character immediately following pos[prev_idx].
-local function fetch_forward_step(pos, chars, prev_idx, get_next_char_pos, get_text_in_range)
-    local prev_p = pos[prev_idx]
+--- Fetch and validate the next visible character in either direction, skipping up to 4 empty boundary hops.
+local function fetch_step(pos, chars, store_idx, anchor_p, is_forward, get_step_pos, get_text_in_range)
+    local p = anchor_p
     for _ = 1, 4 do
-        local next_p = get_next_char_pos(prev_p)
+        local next_p = get_step_pos(p)
         if not next_p then
             return nil
         end
-        local ch = get_text_in_range(prev_p, next_p)
+        local ch = is_forward and get_text_in_range(p, next_p) or get_text_in_range(next_p, p)
         if not ch then
             return nil
         end
@@ -533,12 +523,12 @@ local function fetch_forward_step(pos, chars, prev_idx, get_next_char_pos, get_t
             if not isPossibleChineseChar(ch) then
                 return nil
             end
-            pos[prev_idx + 1] = next_p
-            chars[prev_idx] = ch
+            pos[store_idx] = next_p
+            chars[is_forward and (store_idx - 1) or store_idx] = ch
             return ch
         end
-        -- Crengine's nextVisibleChar moves from (nodeA, lenA) to (nodeB, 0) with empty text in between.
-        prev_p = next_p
+        -- Crengine's nextVisibleChar / prevVisibleChar can cross empty node boundaries with empty range text.
+        p = next_p
     end
     return nil
 end
@@ -553,7 +543,7 @@ local function advance_forward(pos, chars, end_idx, node_prefix, base_offset, no
     if not pos[prev_idx] and node_prefix then
         pos[prev_idx] = node_prefix .. (base_offset + prev_idx)
     end
-    return fetch_forward_step(pos, chars, prev_idx, get_next_char_pos, get_text_in_range) ~= nil
+    return fetch_step(pos, chars, end_idx, pos[prev_idx], true, get_next_char_pos, get_text_in_range) ~= nil
 end
 
 --- Called from @{languagesupport.improveWordSelection} for Chinese text.
@@ -612,14 +602,9 @@ function Chinese:onWordSelection(args)
                 cur = node_prefix .. (base_offset + next_idx)
                 pos[next_idx] = cur
             end
-            local prev = get_prev_char_pos(cur)
-            if not prev then break end
-            local ch = get_text_in_range(prev, cur)
-            if not ch or ch == "" or not isPossibleChineseChar(ch) then
+            if not fetch_step(pos, chars, idx, cur, false, get_prev_char_pos, get_text_in_range) then
                 break
             end
-            pos[idx] = prev
-            chars[idx] = ch
             min_idx = idx
         end
     end
@@ -656,14 +641,6 @@ function Chinese:onWordSelection(args)
                     local candidate = ch1
                     local clen = #candidate
                     local exact_text = (chars[0] == text)
-
-                    if start_idx + 1 >= 1 and clen > best_len
-                       and word_sorted[lo] == candidate
-                       and (exact_text or candidate:find(text, 1, true)) then
-                        best_len = clen
-                        best_idx0 = start_idx
-                        best_idx1 = start_idx + 1
-                    end
 
                     for end_idx = start_idx + 2, max_end do
                         if end_idx > max_fetched_end then

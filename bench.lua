@@ -162,59 +162,63 @@ local function make_doc(text, counter)
     return tap, mock_cre_doc, xp_to_idx, chars
 end
 
--- Multi-node DOM mock (e.g., <p>我们<span>中华人民</span>共和国</p>) to test node-boundary fallback
+-- Multi-node DOM mock modeling Crengine end-of-node XPointers (with empty "" range hops)
 local function make_split_doc(segments, counter)
     local chars = {}
-    local xps = {}
-    local xp_to_idx = {}
+    local seq_xps = {}
+    local xp_to_seq = {}
+    local xp_to_char_idx = {}
     local xp_to_node_text = {}
-    local idx = 1
+    local char_xps = {}
+
+    local char_idx = 1
     for seg_i, seg_text in ipairs(segments) do
         local seg_chars = split_chars(seg_text)
         local prefix = string.format("/body/DocFragment[1]/body/p[1]/node[%d]/text().", seg_i)
         for j = 1, #seg_chars do
             local xp = prefix .. (j - 1)
-            chars[idx] = seg_chars[j]
-            xps[idx] = xp
-            xp_to_idx[xp] = idx
+            chars[char_idx] = seg_chars[j]
+            char_xps[char_idx] = xp
+            seq_xps[#seq_xps + 1] = xp
+            xp_to_seq[xp] = #seq_xps
+            xp_to_char_idx[xp] = char_idx
             xp_to_node_text[xp] = seg_text
-            idx = idx + 1
+            char_idx = char_idx + 1
         end
-        -- End-of-node XPointer (offset == #seg_chars) maps to the same boundary as next node offset 0.
+        -- Separate end-of-node XPointer at the same character boundary as next node offset 0.
         local end_xp = prefix .. #seg_chars
-        xp_to_idx[end_xp] = idx
+        seq_xps[#seq_xps + 1] = end_xp
+        xp_to_seq[end_xp] = #seq_xps
+        xp_to_char_idx[end_xp] = char_idx
         xp_to_node_text[end_xp] = seg_text
-        if seg_i == #segments then
-            xps[idx] = end_xp
-        end
     end
-    local n = #chars
+
     local callbacks = {
         get_prev_char_pos = function(xp)
             counter.prev = counter.prev + 1
-            local i = xp_to_idx[xp]
-            if not i or i <= 1 then return nil end
-            return xps[i - 1]
+            local s = xp_to_seq[xp]
+            if not s or s <= 1 then return nil end
+            return seq_xps[s - 1]
         end,
         get_next_char_pos = function(xp)
             counter.next = counter.next + 1
-            local i = xp_to_idx[xp]
-            if not i or i > n then return nil end
-            return xps[i + 1]
+            local s = xp_to_seq[xp]
+            if not s or s >= #seq_xps then return nil end
+            return seq_xps[s + 1]
         end,
         get_text_in_range = function(p0, p1)
             counter.range = counter.range + 1
-            local i0 = xp_to_idx[p0]
-            local i1 = xp_to_idx[p1]
+            local i0 = xp_to_char_idx[p0]
+            local i1 = xp_to_char_idx[p1]
             if not i0 or not i1 or i1 <= i0 then return "" end
             return table.concat(chars, "", i0, i1 - 1)
         end,
     }
-    local function tap(char_index)
+    local function tap(index)
         return {
-            pos0 = xps[char_index],
-            pos1 = xps[char_index + 1],
-            text = chars[char_index],
+            pos0 = char_xps[index],
+            pos1 = char_xps[index + 1] or seq_xps[#seq_xps],
+            text = chars[index],
             callbacks = callbacks,
         }
     end
@@ -254,8 +258,10 @@ local cases = {
     { "这是一个一丝不苟的人。", 5, "一丝不苟", "4-char idiom (tap 一)" },
     { "这是一个一丝不苟的人。", 7, "一丝不苟", "4-char idiom (tap 不)" },
     { "在人工智能领域取得突破。", 4, "人工智能", "4-char noun (tap 能)" },
-    { "他是一个大学生。", 5, "大学生", "overlap tie-break (tap 学)" },
-    { "前面十个字凑数用的大学生。", 12, "大学生", "overlap tie-break across offset 9/10 (tap 学)" },
+    { "他是一个大学生。", 5, "大学生", "3-char compound (tap 学)" },
+    -- True equal-length overlap tie-break: "光环" & "环绕" are both in words.lua, "光环绕" is not.
+    -- Tap "环" at index 11 (XPointer offset 10) vs "光" at index 10 (offset 9): must pick right-aligned "环绕".
+    { "前面十个字凑数用光环绕。", 11, "环绕", "true equal-length tie-break across offset 9/10 (tap 环)" },
 }
 
 for _, mode in ipairs({ "fallback", "fastpath" }) do
@@ -275,18 +281,34 @@ for _, mode in ipairs({ "fallback", "fastpath" }) do
     end
 end
 
--- Test split DOM nodes crossing <span> boundaries in fast path
-do
+-- Test split DOM nodes crossing <span> boundaries (both directions with empty "" hops)
+for _, mode in ipairs({ "fallback", "fastpath" }) do
     local tap, cre_doc = make_split_doc({ "我们在", "中华", "人民共和国", "生活。" }, dummy_counter)
-    plugin.ui = { document = cre_doc }
+    plugin.ui = (mode == "fastpath") and { document = cre_doc } or nil
     for _, idx in ipairs({ 4, 5, 6, 8 }) do
         local args = tap(idx)
         local res = plugin:onWordSelection(args)
         local got = res and args.callbacks.get_text_in_range(res[1], res[2]) or nil
-        assert(got == "中华人民共和国", "FAIL split DOM node at idx=" .. idx .. ": got " .. tostring(got))
+        assert(got == "中华人民共和国", string.format("FAIL split DOM (%s) at idx=%d: got %s", mode, idx, tostring(got)))
     end
 end
 plugin.ui = nil
+
+-- Verify 4-byte mixed ASCII+CJK text ("A股") delegates to util.hasCJKChar instead of returning false early
+do
+    local orig_has_cjk = util_stub.hasCJKChar
+    local called = false
+    util_stub.hasCJKChar = function(s)
+        called = true
+        return orig_has_cjk(s)
+    end
+    local tap = make_doc("今天A股大涨。", dummy_counter)
+    local args = tap(3)
+    args.text = "A股"
+    plugin:onWordSelection(args)
+    util_stub.hasCJKChar = orig_has_cjk
+    assert(called, "has_cjk_char should fall back to util.hasCJKChar for 4-byte mixed ASCII+CJK")
+end
 
 -- Verify lex_has_prefix behavior
 assert(plugin:lex_has_prefix("中") == true, "prefix 中")
